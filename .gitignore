@@ -1,0 +1,7 @@
+/dist/
+/.vs/
+**/bin/
+**/obj/
+*.user
+*.suo
+*.lnk
