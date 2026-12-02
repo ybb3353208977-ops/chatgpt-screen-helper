@@ -9,6 +9,7 @@ namespace ChatClip
         private readonly IntPtr targetWindow;
         private readonly Action<bool> onSend;
         private readonly Func<bool> canCapture;
+        private readonly ChatCompositionMonitor composition;
         private readonly Thread thread;
         private readonly HookCallback callback;
         private readonly ManualResetEventSlim started = new ManualResetEventSlim();
@@ -16,17 +17,21 @@ namespace ChatClip
         private uint threadId;
         private int modifiers;
         private bool interceptedReturn;
+        private bool imeReturnHeld;
         private bool plainReturn;
         private volatile bool stopping;
         private int inputVersion;
 
         internal int InputVersion { get { return Volatile.Read(ref inputVersion); } }
+        internal bool IsComposing { get { return composition.IsComposing; } }
+        internal void ClearComposition() { composition.Clear(); }
 
         internal SendShortcut(IntPtr targetWindow, Action<bool> onSend, Func<bool> canCapture)
         {
             this.targetWindow = targetWindow;
             this.onSend = onSend;
             this.canCapture = canCapture;
+            composition = new ChatCompositionMonitor(targetWindow);
             callback = ProcessKey;
             thread = new Thread(MessageLoop) { IsBackground = true, Name = "ChatGPT send shortcut" };
             thread.Start();
@@ -57,8 +62,20 @@ namespace ChatClip
             {
                 var key = (NativeKey)Marshal.PtrToStructure(data, typeof(NativeKey));
                 bool down = (key.Flags & 0x80) == 0;
-                if (down && key.Code != 0x0D && GetForegroundWindow() == targetWindow)
-                    Interlocked.Increment(ref inputVersion);
+                if (down && key.Code != 0x0D)
+                {
+                    if (GetForegroundWindow() == targetWindow)
+                    {
+                        Interlocked.Increment(ref inputVersion);
+                        if (modifiers == 0 && IsComposing)
+                        {
+                            if (key.Code == 0x08) composition.Backspace();
+                            else if (key.Code == 0x1B || (SelectsPinyinCandidate(key.Code) && ChatComposition.UsesSimplifiedChineseKeyboard(targetWindow)))
+                                ClearComposition();
+                        }
+                    }
+                    else ClearComposition();
+                }
                 int modifier = ModifierMask(key);
                 if (modifier != 0)
                 {
@@ -75,20 +92,35 @@ namespace ChatClip
         {
             if (!down)
             {
+                imeReturnHeld = false;
                 if (!interceptedReturn) return false;
                 interceptedReturn = false;
                 if (GetForegroundWindow() == targetWindow && canCapture()) onSend(plainReturn);
                 return true;
             }
-            if (interceptedReturn) return true;
+            if (interceptedReturn || imeReturnHeld) return true;
             const int control = 0x0C;
             const int otherModifiers = 0xf3;
             if ((flags & 0x22) != 0 || (modifiers & otherModifiers) != 0
                 || GetForegroundWindow() != targetWindow || !canCapture()) return false;
 
             plainReturn = (modifiers & control) == 0;
+            if (plainReturn && (IsComposing || ChatComposition.HasNativeCompositionWindow(targetWindow)))
+            {
+                // Pass the original press to the IME and suppress repeats until the key is released.
+                ClearComposition();
+                imeReturnHeld = true;
+                return false;
+            }
             interceptedReturn = true;
             return true;
+        }
+
+        private static bool SelectsPinyinCandidate(uint key)
+        {
+            // Chromium can omit the final accessibility event. Microsoft's Pinyin commits with
+            // Space or a candidate number.
+            return key == 0x20 || (key >= 0x31 && key <= 0x39) || (key >= 0x61 && key <= 0x69);
         }
 
         private static int ModifierMask(NativeKey key)
@@ -107,6 +139,7 @@ namespace ChatClip
         public void Dispose()
         {
             stopping = true;
+            composition.Dispose();
             if (thread.IsAlive) PostThreadMessage(threadId, 0x0012, IntPtr.Zero, IntPtr.Zero);
             if (thread.Join(500)) started.Dispose();
         }

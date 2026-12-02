@@ -210,7 +210,7 @@ namespace ChatClip
 
         internal enum EnterAction { Unknown, OtherControl, Composition, Screen }
 
-        internal static Task<EnterAction> ReadEnterActionAsync(IntPtr window, CancellationToken token)
+        internal static Task<EnterAction> ReadEnterActionAsync(IntPtr window, CancellationToken token, Func<bool> isComposing = null)
         {
             return WaitForUiAsync(() =>
             {
@@ -219,7 +219,8 @@ namespace ChatClip
                 if (focused == null) return EnterAction.Unknown;
                 var editor = FindFocusedEditor(window, focused);
                 if (editor == null) return EnterAction.OtherControl;
-                return ChatComposition.IsActive(window) ? EnterAction.Composition : EnterAction.Screen;
+                return (isComposing != null && isComposing()) || ChatComposition.IsActive(window)
+                    ? EnterAction.Composition : EnterAction.Screen;
             }, action => action != EnterAction.Unknown, 650, token);
         }
 
@@ -377,7 +378,8 @@ namespace ChatClip
         internal static async Task AttachScreenshotAsync(Draft draft, IntPtr owner, Bitmap image, CancellationToken token)
         {
             if (!await WaitForUiAsync(() => SameDraft(draft), same => same, 800, token))
-                throw new InvalidOperationException("对话或草稿已变化，消息未发送。");
+                throw new InvalidOperationException(GetForegroundWindow() != draft.Window
+                    ? "ChatGPT 窗口已失去焦点，草稿已保留。" : "无法确认当前草稿，消息未发送。");
             if (!await PasteAsync(new Composer(draft.Window, draft.Editor), owner, image, token, draft.Attachments))
                 throw new InvalidOperationException("截图未能添加到输入框，消息未发送。");
         }

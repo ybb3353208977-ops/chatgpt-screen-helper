@@ -15,6 +15,15 @@ namespace ChatClip
             return window != IntPtr.Zero && IsWindowVisible(window) && !IsIconic(window);
         }
 
+        internal static bool SetCaptureVisibility(IntPtr window, bool visible)
+        {
+            const uint keepPositionAndFocus = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0200;
+            const uint show = 0x0040, hide = 0x0080;
+            // Showing a topmost WinForms window can activate it, even with ShowWithoutActivation.
+            return SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0, keepPositionAndFocus | (visible ? show : hide))
+                && IsWindowVisible(window) == visible;
+        }
+
         internal static bool CanCapture(IntPtr bubble, IntPtr chat)
         {
             if (!IsShown(bubble) || !IsShown(chat)) return false;
@@ -121,6 +130,8 @@ namespace ChatClip
 
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter,
+            int x, int y, int width, int height, uint flags);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out WindowRect bounds);
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point point, uint flags);
         [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
