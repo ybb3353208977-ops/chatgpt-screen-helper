@@ -8,6 +8,7 @@ namespace ChatClip
     {
         private readonly IntPtr targetWindow;
         private readonly Action<bool> onSend;
+        private readonly Func<bool> canCapture;
         private readonly Thread thread;
         private readonly HookCallback callback;
         private readonly ManualResetEventSlim started = new ManualResetEventSlim();
@@ -21,10 +22,11 @@ namespace ChatClip
 
         internal int InputVersion { get { return Volatile.Read(ref inputVersion); } }
 
-        internal SendShortcut(IntPtr targetWindow, Action<bool> onSend)
+        internal SendShortcut(IntPtr targetWindow, Action<bool> onSend, Func<bool> canCapture)
         {
             this.targetWindow = targetWindow;
             this.onSend = onSend;
+            this.canCapture = canCapture;
             callback = ProcessKey;
             thread = new Thread(MessageLoop) { IsBackground = true, Name = "ChatGPT send shortcut" };
             thread.Start();
@@ -75,14 +77,14 @@ namespace ChatClip
             {
                 if (!interceptedReturn) return false;
                 interceptedReturn = false;
-                if (GetForegroundWindow() == targetWindow) onSend(plainReturn);
+                if (GetForegroundWindow() == targetWindow && canCapture()) onSend(plainReturn);
                 return true;
             }
             if (interceptedReturn) return true;
             const int control = 0x0C;
             const int otherModifiers = 0xf3;
             if ((flags & 0x22) != 0 || (modifiers & otherModifiers) != 0
-                || GetForegroundWindow() != targetWindow) return false;
+                || GetForegroundWindow() != targetWindow || !canCapture()) return false;
 
             plainReturn = (modifiers & control) == 0;
             interceptedReturn = true;

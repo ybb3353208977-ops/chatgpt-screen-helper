@@ -9,6 +9,7 @@ namespace ChatClip
     {
         internal static readonly UIntPtr ReplayMarker = new UIntPtr(0x434C4950u);
         private readonly Action<Point> onSend;
+        private readonly Func<bool> canCapture;
         private readonly Thread thread;
         private readonly HookCallback callback;
         private readonly ManualResetEventSlim started = new ManualResetEventSlim();
@@ -17,9 +18,10 @@ namespace ChatClip
         private volatile Target target;
         private Target pressed;
 
-        internal SendClick(Action<Point> onSend)
+        internal SendClick(Action<Point> onSend, Func<bool> canCapture)
         {
             this.onSend = onSend;
+            this.canCapture = canCapture;
             callback = ProcessClick;
             thread = new Thread(MessageLoop) { IsBackground = true, Name = "ChatGPT send click" };
             thread.Start();
@@ -66,7 +68,7 @@ namespace ChatClip
             if (down)
             {
                 pressed = target;
-                if (pressed != null && Hits(pressed, location)) return true;
+                if (pressed != null && Hits(pressed, location) && canCapture()) return true;
                 pressed = null;
                 return false;
             }
@@ -75,7 +77,7 @@ namespace ChatClip
             pressed = null;
             var current = target;
             if (current != null && original.Window == current.Window
-                && (Hits(original, location) || Hits(current, location))) onSend(location);
+                && (Hits(original, location) || Hits(current, location)) && canCapture()) onSend(location);
             return true;
         }
 

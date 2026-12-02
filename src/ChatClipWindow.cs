@@ -148,8 +148,11 @@ namespace ChatClip
         public void Dispose()
         {
             if (!Exists) return;
-            var restore = original;
-            SetWindowPlacement(Handle, ref restore);
+            if (Visible)
+            {
+                var restore = original;
+                SetWindowPlacement(Handle, ref restore);
+            }
             SetTopmost(originalTopmost);
         }
 

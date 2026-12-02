@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("截屏问 ChatGPT")]
 [assembly: System.Reflection.AssemblyProduct("截屏问 ChatGPT")]
 [assembly: System.Reflection.AssemblyDescription("ChatGPT 桌面端悬浮小窗及随问题发送的屏幕截图")]
-[assembly: System.Reflection.AssemblyVersion("1.3.15.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.16.0")]
 
 namespace ChatClip
 {
@@ -103,11 +103,15 @@ namespace ChatClip
             mode = new ToolStripMenuItem("识屏") { CheckOnClick = true, Checked = true };
             mode.CheckedChanged += delegate { ChangeScreenMode(); };
             pin = new ToolStripMenuItem("置顶") { CheckOnClick = true, Checked = true };
-            pin.CheckedChanged += delegate { if (chat != null) chat.SetTopmost(pin.Checked); };
+            pin.CheckedChanged += delegate
+            {
+                if (chat != null) chat.SetTopmost(pin.Checked);
+                TopMost = pin.Checked;
+            };
             sizeButton = new ToolStripMenuItem("大窗");
             sizeButton.Click += async delegate { await SwitchSizeAsync(); };
             send = new ToolStripMenuItem("识屏发送");
-            send.Click += async delegate { await SendQuestionAsync(false); };
+            send.Click += async delegate { menu.Close(); await SendQuestionAsync(false); };
             var exit = new ToolStripMenuItem("退出助手", null, delegate { Close(); });
             menu.Items.AddRange(new ToolStripItem[] { mode, pin, sizeButton, send, new ToolStripSeparator(), exit });
             menu.Closed += delegate
@@ -165,6 +169,7 @@ namespace ChatClip
                 chat = new ChatWindow(handle);
                 chat.Own(Handle);
                 chat.SetTopmost(pin.Checked);
+                TopMost = pin.Checked;
                 await SwitchSizeAsync();
                 ChangeScreenMode();
                 tracking.Start();
@@ -300,9 +305,11 @@ namespace ChatClip
 
         protected override void OnFormClosing(FormClosingEventArgs args)
         {
+            closing = true;
+            RemoveSendShortcut();
+            RemoveSendClick();
             if (sending != null && args.CloseReason == CloseReason.UserClosing)
             {
-                closing = true;
                 sending.Cancel();
                 args.Cancel = true;
             }
@@ -311,7 +318,6 @@ namespace ChatClip
                 args.Cancel = true;
                 if (!restoringSidebar)
                 {
-                    closing = true;
                     restoringSidebar = true;
                     BeginInvoke((Action)(async delegate
                     {
@@ -357,7 +363,7 @@ namespace ChatClip
 
         private void ChangeScreenMode()
         {
-            if (chat == null) return;
+            if (chat == null || closing) return;
             send.Text = mode.Checked ? "识屏发送" : "发送";
             if (!mode.Checked)
             {
@@ -366,14 +372,17 @@ namespace ChatClip
                 SetStatus("识屏关闭 · 发送文字");
                 return;
             }
+            IntPtr bubbleWindow = Handle;
+            IntPtr chatWindow = chat.Handle;
+            Func<bool> canCapture = () => BubbleVisual.CanCapture(bubbleWindow, chatWindow);
             try
             {
-                if (sendShortcut == null) sendShortcut = new SendShortcut(chat.Handle, QueueKeyboardSend);
+                if (sendShortcut == null) sendShortcut = new SendShortcut(chatWindow, QueueKeyboardSend, canCapture);
             }
             catch (InvalidOperationException) { }
             try
             {
-                if (sendClick == null) sendClick = new SendClick(QueueNativeSend);
+                if (sendClick == null) sendClick = new SendClick(QueueNativeSend, canCapture);
                 nextSendAreaProbe = DateTime.MinValue;
                 SetStatus(sendShortcut != null ? "识屏开启 · Enter 发送" : ConnectingSendButton);
                 RefreshSendArea();
@@ -387,9 +396,16 @@ namespace ChatClip
         private void Track()
         {
             if (chat == null || takingPicture || closing) return;
-            if (!chat.Exists) { Close(); return; }
+            if (!chat.Visible || !BubbleVisual.IsShown(Handle)) { Close(); return; }
             MoveAlongsideChat();
+            if (sending != null && mode.Checked && !CanStartScreenCapture()) sending.Cancel();
             RefreshSendArea();
+        }
+
+        private bool CanStartScreenCapture()
+        {
+            return !closing && !takingPicture && mode.Checked && chat != null && IsHandleCreated &&
+                BubbleVisual.CanCapture(Handle, chat.Handle);
         }
 
         private async void RefreshSendArea()
@@ -398,7 +414,7 @@ namespace ChatClip
             var target = chat;
             if (click == null || target == null || closing || sending != null || changingSize ||
                 probingSendArea || DateTime.UtcNow < nextSendAreaProbe) return;
-            if (!target.Visible)
+            if (!CanStartScreenCapture())
             {
                 click.Watch(target.Handle, Rectangle.Empty);
                 return;
@@ -410,7 +426,7 @@ namespace ChatClip
             try
             {
                 var area = await ChatDesktop.ReadComposerClickAreaAsync(target.Handle, frame, lifetime.Token);
-                if (sendClick == click && chat == target && target.Visible && target.Bounds == frame)
+                if (sendClick == click && chat == target && target.Bounds == frame && CanStartScreenCapture())
                 {
                     click.Watch(target.Handle, area);
                     if (!area.IsEmpty && statusMessage == ConnectingSendButton)
@@ -428,11 +444,13 @@ namespace ChatClip
             {
                 BeginInvoke((Action)(async delegate
                 {
-                    if (sendClick == null || !mode.Checked || chat == null || !chat.Visible || closing) return;
+                    if (sendClick == null || !CanStartScreenCapture()) return;
                     try
                     {
                         var target = chat.Handle;
                         var click = await ChatDesktop.ClassifyComposerClickAsync(target, point, lifetime.Token);
+                        if (!CanStartScreenCapture())
+                            throw new InvalidOperationException("圆钮不可见，截图未发送。");
                         if (click == ChatDesktop.ComposerClick.Send)
                             await SendQuestionAsync(false, point, startedAt);
                         else if (click == ChatDesktop.ComposerClick.Other)
@@ -454,7 +472,7 @@ namespace ChatClip
             {
                 BeginInvoke((Action)(async delegate
                 {
-                    if (sendShortcut == null || !mode.Checked || chat == null || !chat.IsForeground || !chat.Visible || routingEnter)
+                    if (sendShortcut == null || !CanStartScreenCapture() || !chat.IsForeground || routingEnter)
                         return;
                     if (!plainEnter)
                     {
@@ -468,7 +486,7 @@ namespace ChatClip
                         if (sending == null) SetStatus("正在检查 Enter 发送…");
                         var target = chat.Handle;
                         var action = await ChatDesktop.ReadEnterActionAsync(target, lifetime.Token);
-                        if (sendShortcut == null || !mode.Checked || !chat.IsForeground) return;
+                        if (sendShortcut == null || !CanStartScreenCapture() || !chat.IsForeground) return;
                         if (action == ChatDesktop.EnterAction.OtherControl)
                         {
                             ChatDesktop.ReplayEnter(target);
@@ -479,11 +497,12 @@ namespace ChatClip
                             await SendQuestionAsync(true, startedAt: startedAt);
                         else if (action == ChatDesktop.EnterAction.Composition && sending == null)
                         {
+                            var bubbleWindow = Handle;
                             bool handled = await Task.Run(() =>
                             {
                                 if (source == null || source.InputVersion != inputVersion ||
                                     GetForegroundWindow() != target || !ChatComposition.IsActive(target) ||
-                                    source.InputVersion != inputVersion) return false;
+                                    source.InputVersion != inputVersion || !BubbleVisual.CanCapture(bubbleWindow, target)) return false;
                                 return ChatDesktop.ReplayEnter(target);
                             }, lifetime.Token);
                             SetStatus(handled ? "Enter 已交给输入法 · 完成输入后按 Enter 发送"
@@ -516,12 +535,7 @@ namespace ChatClip
 
         private void MoveAlongsideChat()
         {
-            if (chat == null || takingPicture || closing) return;
-            if (!chat.Visible)
-            {
-                if (Visible) Hide();
-                return;
-            }
+            if (chat == null || takingPicture || closing || !chat.Visible) return;
             if (!positionedByUser && !dragOffset.HasValue)
             {
                 var frame = chat.Bounds;
@@ -531,7 +545,6 @@ namespace ChatClip
                 var position = FindToolbarPosition(frame, workArea, Size, gap);
                 if (Location != position) Location = position;
             }
-            if (!Visible) Show();
         }
 
         internal static Point FindToolbarPosition(Rectangle frame, Rectangle workArea, Size toolbar, int gap)
@@ -561,6 +574,7 @@ namespace ChatClip
             if (chat == null || sending != null || changingSize || closing) return;
             if (startedAt == 0) startedAt = Stopwatch.GetTimestamp();
             bool screenMode = mode.Checked;
+            if (screenMode && !CanStartScreenCapture()) return;
             using (var operation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token))
             {
                 sending = operation;
@@ -588,11 +602,15 @@ namespace ChatClip
                     using (var image = await CaptureWithoutAssistantAsync(Screen.FromHandle(chat.Handle).Bounds, operation.Token))
                     {
                         operation.Token.ThrowIfCancellationRequested();
+                        if (!CanStartScreenCapture())
+                            throw new InvalidOperationException("圆钮不可见，截图未发送。");
                         SetStatus("正在添加截图…");
                         attachedDraft = draft;
                         await ChatDesktop.AttachScreenshotAsync(draft, Handle, image, operation.Token);
                     }
                     SetStatus("等待截图上传…");
+                    if (!CanStartScreenCapture())
+                        throw new InvalidOperationException("圆钮不可见，截图未发送。");
                     bool confirmed = await SubmitAsync(draft, true, operation.Token);
                     if (confirmed) attachedDraft = null;
                     double seconds = (Stopwatch.GetTimestamp() - startedAt) / (double)Stopwatch.Frequency;
@@ -628,11 +646,16 @@ namespace ChatClip
 #if CHATCLIP_VERIFY
             if (VerificationSubmit != null) return VerificationSubmit(draft, withScreen, token);
 #endif
-            return withScreen ? ChatDesktop.SendWhenAttachmentReadyAsync(draft, token) : ChatDesktop.SendTextAsync(draft, token);
+            if (!withScreen) return ChatDesktop.SendTextAsync(draft, token);
+            var bubbleWindow = Handle;
+            return ChatDesktop.SendWhenAttachmentReadyAsync(draft, token,
+                () => BubbleVisual.CanCapture(bubbleWindow, draft.Window));
         }
 
         private async Task<Bitmap> CaptureWithoutAssistantAsync(Rectangle bounds, CancellationToken token)
         {
+            if (!CanStartScreenCapture())
+                throw new InvalidOperationException("圆钮不可见，截图未执行。");
             Bitmap image = null;
             System.Runtime.ExceptionServices.ExceptionDispatchInfo failure = null;
             takingPicture = true;
@@ -658,7 +681,11 @@ namespace ChatClip
             finally
             {
                 takingPicture = false;
-                if (!closing) MoveAlongsideChat();
+                if (!closing && chat.Visible)
+                {
+                    MoveAlongsideChat();
+                    Show();
+                }
             }
             if (failure != null) failure.Throw();
             return image;

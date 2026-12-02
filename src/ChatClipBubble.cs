@@ -10,6 +10,23 @@ namespace ChatClip
     {
         internal const int Diameter = 42;
 
+        internal static bool IsShown(IntPtr window)
+        {
+            return window != IntPtr.Zero && IsWindowVisible(window) && !IsIconic(window);
+        }
+
+        internal static bool CanCapture(IntPtr bubble, IntPtr chat)
+        {
+            if (!IsShown(bubble) || !IsShown(chat)) return false;
+            uint cloaked;
+            if (DwmGetWindowAttribute(bubble, 14, out cloaked, sizeof(uint)) != 0 || cloaked != 0) return false;
+            WindowRect bounds;
+            if (!GetWindowRect(bubble, out bounds) || bounds.Right <= bounds.Left || bounds.Bottom <= bounds.Top) return false;
+            var center = new Point(bounds.Left + (bounds.Right - bounds.Left) / 2,
+                bounds.Top + (bounds.Bottom - bounds.Top) / 2);
+            return MonitorFromPoint(center, 0) != IntPtr.Zero && GetAncestor(WindowFromPoint(center), 2) == bubble;
+        }
+
         internal static Bitmap Draw(int size, bool enabled, bool busy, bool error, bool hovered)
         {
             var image = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
@@ -99,6 +116,16 @@ namespace ChatClip
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
         private struct Blend { internal byte Operation, Flags, Alpha, Format; }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowRect { internal int Left, Top, Right, Bottom; }
+
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out WindowRect bounds);
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point point, uint flags);
+        [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out uint value, uint size);
         [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr window, IntPtr destination, IntPtr location,
             ref Size size, IntPtr source, ref Point origin, uint colorKey, ref Blend blend, uint flags);
         [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr dc);

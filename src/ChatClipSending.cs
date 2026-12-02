@@ -406,10 +406,10 @@ namespace ChatClip
             return ready;
         }
 
-        internal static async Task<bool> SendWhenAttachmentReadyAsync(Draft draft, CancellationToken token)
+        internal static async Task<bool> SendWhenAttachmentReadyAsync(Draft draft, CancellationToken token, Func<bool> canSubmit)
         {
             var submit = await WaitForAttachmentReadyAsync(draft, token);
-            return await ClickAndConfirmAsync(draft, submit, draft.Attachments + 1, token);
+            return await ClickAndConfirmAsync(draft, submit, draft.Attachments + 1, token, canSubmit);
         }
 
         internal static Task<bool> SendTextAsync(Draft draft, CancellationToken token)
@@ -430,7 +430,8 @@ namespace ChatClip
             return await ClickAndConfirmAsync(draft, submit, attachmentCount, token);
         }
 
-        private static async Task<bool> ClickAndConfirmAsync(Draft draft, SubmitButton submit, int attachmentCount, CancellationToken token)
+        private static async Task<bool> ClickAndConfirmAsync(Draft draft, SubmitButton submit, int attachmentCount,
+            CancellationToken token, Func<bool> canSubmit = null)
         {
             await Task.Run(() =>
             {
@@ -443,6 +444,9 @@ namespace ChatClip
                     throw new InvalidOperationException("ChatGPT 发送按钮已变化，消息未发送。");
                 var bounds = current.BoundingRectangle;
                 var center = new Point((int)(bounds.Left + bounds.Width / 2), (int)(bounds.Top + bounds.Height / 2));
+                token.ThrowIfCancellationRequested();
+                if (canSubmit != null && !canSubmit())
+                    throw new InvalidOperationException("圆钮不可见，截图未发送。");
                 ClickSubmitPoint(draft.Window, center);
             }, token);
 
