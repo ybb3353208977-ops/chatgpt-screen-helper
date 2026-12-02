@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("截屏问 ChatGPT")]
 [assembly: System.Reflection.AssemblyProduct("截屏问 ChatGPT")]
 [assembly: System.Reflection.AssemblyDescription("ChatGPT 桌面端悬浮小窗及随问题发送的屏幕截图")]
-[assembly: System.Reflection.AssemblyVersion("1.3.19.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.21.0")]
 
 namespace ChatClip
 {
@@ -54,6 +54,7 @@ namespace ChatClip
         private const string ConnectingSendButton = "识屏开启 · 正在连接发送箭头…";
         private readonly ToolStripMenuItem mode;
         private readonly ToolStripMenuItem pin;
+        private readonly ToolStripMenuItem stayOnScreen;
         private readonly ToolStripMenuItem sizeButton;
         private readonly ToolStripMenuItem send;
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
@@ -106,14 +107,16 @@ namespace ChatClip
             pin.CheckedChanged += delegate
             {
                 if (chat != null) chat.SetTopmost(pin.Checked);
-                TopMost = pin.Checked;
+                if (IsHandleCreated) BubbleVisual.SetTopmost(Handle, pin.Checked);
             };
             sizeButton = new ToolStripMenuItem("大窗");
+            stayOnScreen = new ToolStripMenuItem("常驻屏幕") { CheckOnClick = true, Checked = true };
+            stayOnScreen.CheckedChanged += delegate { Track(); };
             sizeButton.Click += async delegate { await SwitchSizeAsync(); };
             send = new ToolStripMenuItem("识屏发送");
             send.Click += async delegate { menu.Close(); await SendQuestionAsync(false); };
             var exit = new ToolStripMenuItem("退出助手", null, delegate { Close(); });
-            menu.Items.AddRange(new ToolStripItem[] { mode, pin, sizeButton, send, new ToolStripSeparator(), exit });
+            menu.Items.AddRange(new ToolStripItem[] { mode, pin, stayOnScreen, sizeButton, send, new ToolStripSeparator(), exit });
             menu.Closed += delegate
             {
                 var previous = foregroundBeforeMenu;
@@ -148,6 +151,8 @@ namespace ChatClip
         protected override async void OnShown(EventArgs args)
         {
             base.OnShown(args);
+            BubbleVisual.SetTopmost(Handle, pin.Checked);
+            tracking.Start();
             await OpenCurrentChatAsync();
         }
 
@@ -159,6 +164,11 @@ namespace ChatClip
                 chat.Activate();
                 return;
             }
+            if (chat != null)
+            {
+                if (sending != null || changingSize) return;
+                ForgetClosedChat();
+            }
 
             connecting = true;
             SetStatus("正在连接 ChatGPT 桌面端…");
@@ -167,12 +177,10 @@ namespace ChatClip
                 IntPtr handle = await ChatDesktop.OpenAsync(message => SetStatus(message), lifetime.Token, true);
                 lifetime.Token.ThrowIfCancellationRequested();
                 chat = new ChatWindow(handle);
-                chat.Own(Handle);
                 chat.SetTopmost(pin.Checked);
-                TopMost = pin.Checked;
+                BubbleVisual.SetTopmost(Handle, pin.Checked);
                 await SwitchSizeAsync();
                 ChangeScreenMode();
-                tracking.Start();
             }
             catch (OperationCanceledException) { }
             catch (InvalidOperationException error) { SetStatus(error.Message, true); }
@@ -313,7 +321,7 @@ namespace ChatClip
                 sending.Cancel();
                 args.Cancel = true;
             }
-            else if (sidebarCollapsed && args.CloseReason == CloseReason.UserClosing)
+            else if (sidebarCollapsed && chat != null && chat.Visible && args.CloseReason == CloseReason.UserClosing)
             {
                 args.Cancel = true;
                 if (!restoringSidebar)
@@ -395,12 +403,41 @@ namespace ChatClip
 
         private void Track()
         {
-            if (chat == null || takingPicture || closing) return;
-            if (!chat.Visible || !BubbleVisual.IsShown(Handle)) { Close(); return; }
+            if (takingPicture || closing) return;
+            if (!BubbleVisual.IsShown(Handle) || (!stayOnScreen.Checked && (chat == null || !chat.Visible)))
+            {
+                Close();
+                return;
+            }
+            if (pin.Checked && !menu.Visible && !BubbleVisual.IsUncovered(Handle))
+                BubbleVisual.SetTopmost(Handle, true);
+            if (chat == null) return;
+            if (!chat.Visible)
+            {
+                if (sending != null) sending.Cancel();
+                if (sendShortcut != null) sendShortcut.ClearComposition();
+                if (!chat.Exists && sending == null && !changingSize)
+                {
+                    ForgetClosedChat();
+                    SetStatus("点击圆钮打开 ChatGPT");
+                }
+                sizeButton.Enabled = send.Enabled = false;
+                return;
+            }
+            sizeButton.Enabled = send.Enabled = sending == null && !changingSize;
             if (!chat.IsForeground && sendShortcut != null) sendShortcut.ClearComposition();
             MoveAlongsideChat();
             if (sending != null && mode.Checked && !CanStartScreenCapture()) sending.Cancel();
             RefreshSendArea();
+        }
+
+        private void ForgetClosedChat()
+        {
+            RemoveSendShortcut();
+            RemoveSendClick();
+            chat = null;
+            sidebarCollapsed = false;
+            attachedDraft = null;
         }
 
         private bool CanStartScreenCapture()
@@ -686,7 +723,7 @@ namespace ChatClip
                     finally
                     {
                         takingPicture = false;
-                        if (!closing && chat.Visible)
+                        if (!closing && (chat.Visible || stayOnScreen.Checked))
                         {
                             MoveAlongsideChat();
                             if (!BubbleVisual.SetCaptureVisibility(bubbleWindow, true))
@@ -713,9 +750,8 @@ namespace ChatClip
 
         private void UpdateControls()
         {
-            bool ready = chat != null && sending == null && !changingSize;
-            mode.Enabled = ready;
-            pin.Enabled = ready;
+            bool ready = chat != null && chat.Visible && sending == null && !changingSize;
+            mode.Enabled = pin.Enabled = sending == null && !changingSize;
             sizeButton.Enabled = ready;
             send.Enabled = ready;
             sizeButton.Text = chat != null && chat.Compact ? "大窗" : "小窗";

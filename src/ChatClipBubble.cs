@@ -26,7 +26,18 @@ namespace ChatClip
 
         internal static bool CanCapture(IntPtr bubble, IntPtr chat)
         {
-            if (!IsShown(bubble) || !IsShown(chat)) return false;
+            return IsShown(chat) && IsUncovered(bubble);
+        }
+
+        internal static void SetTopmost(IntPtr bubble, bool enabled)
+        {
+            const uint keepPositionAndFocus = 0x0001 | 0x0002 | 0x0010 | 0x0200;
+            SetWindowPos(bubble, new IntPtr(enabled ? -1 : -2), 0, 0, 0, 0, keepPositionAndFocus);
+        }
+
+        internal static bool IsUncovered(IntPtr bubble)
+        {
+            if (!IsShown(bubble)) return false;
             uint cloaked;
             if (DwmGetWindowAttribute(bubble, 14, out cloaked, sizeof(uint)) != 0 || cloaked != 0) return false;
             WindowRect bounds;

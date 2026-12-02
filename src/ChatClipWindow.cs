@@ -92,6 +92,7 @@ namespace ChatClip
         {
             if (!Exists) return;
             if (IsIconic(Handle)) ShowWindowAsync(Handle, 9);
+            else if (!IsWindowVisible(Handle)) ShowWindowAsync(Handle, 5);
             SetForegroundWindow(Handle);
         }
 
