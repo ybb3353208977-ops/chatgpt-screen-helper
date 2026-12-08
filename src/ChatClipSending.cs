@@ -375,13 +375,14 @@ namespace ChatClip
                 || label.StartsWith("Submit ", StringComparison.OrdinalIgnoreCase);
         }
 
-        internal static async Task AttachScreenshotAsync(Draft draft, IntPtr owner, Bitmap image, CancellationToken token)
+        internal static async Task AttachScreenshotAsync(Draft draft, IntPtr owner, Bitmap image, CancellationToken token,
+            Action<string> onAttached = null)
         {
             if (!await WaitForUiAsync(() => SameDraft(draft), same => same, 800, token))
                 throw new InvalidOperationException(GetForegroundWindow() != draft.Window
                     ? "ChatGPT 窗口已失去焦点，草稿已保留。" : "无法确认当前草稿，消息未发送。");
-            if (!await PasteAsync(new Composer(draft.Window, draft.Editor), owner, image, token, draft.Attachments))
-                throw new InvalidOperationException("截图未能添加到输入框，消息未发送。");
+            if (!await PasteAsync(new Composer(draft.Window, draft.Editor), owner, image, token, draft.Attachments, onAttached))
+                throw new InvalidOperationException("未能确认截图附件。请检查当前草稿，消息未发送。");
         }
 
         internal static async Task<SubmitButton> WaitForAttachmentReadyAsync(Draft draft, CancellationToken token)

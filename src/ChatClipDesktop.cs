@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -120,22 +121,22 @@ namespace ChatClip
         }
 
         internal static async Task<bool> PasteAsync(Composer composer, IntPtr clipboardOwner,
-            Bitmap screenshot, CancellationToken token, int? expectedAttachments = null)
+            Bitmap screenshot, CancellationToken token, int? expectedAttachments = null, Action<string> onAttached = null)
         {
             try
             {
                 EnsureForeground(composer.Window);
-                int? existing = await WaitForUiAsync(() =>
+                var existing = await WaitForUiAsync(() =>
                 {
-                    if (GetForegroundWindow() != composer.Window) return (int?)null;
+                    if (GetForegroundWindow() != composer.Window) return null;
                     if (!ComposerHasFocus(composer.Editor)) composer.Editor.SetFocus();
-                    return ComposerHasFocus(composer.Editor) ? (int?)CountAttachments(composer.Window) : null;
-                }, count => count.HasValue, 900, token);
-                if (!existing.HasValue)
+                    return ComposerHasFocus(composer.Editor) ? ReadAttachmentControls(composer.Window) : null;
+                }, controls => controls != null, 900, token);
+                if (existing == null)
                     throw new InvalidOperationException("ChatGPT 输入框未获得焦点，请重试。");
-                if (expectedAttachments.HasValue && existing != expectedAttachments)
+                if (expectedAttachments.HasValue && existing.Count != expectedAttachments.Value)
                     throw new InvalidOperationException("输入框附件已变化，截图未发送。");
-                int initialAttachments = existing.Value;
+                var previousIds = onAttached == null ? null : AttachmentIds(existing);
                 using (var clipboard = new ClipboardImage(clipboardOwner, screenshot))
                 {
                     screenshot.Dispose();
@@ -144,8 +145,21 @@ namespace ChatClip
                         ComposerHasFocus(composer.Editor), ready => ready, 260, token, 45))
                         throw new InvalidOperationException("ChatGPT 对话已切换，请重新截屏。");
                     SendChord(composer.Window, Control, 0x56);
-                    int attachments = await WaitForUiAsync(() => CountAttachments(composer.Window), count => count > initialAttachments, 5000, token, 45);
-                    return attachments > initialAttachments;
+                    var current = await WaitForUiAsync(() => ReadAttachmentControls(composer.Window),
+                        controls => controls != null && controls.Count == existing.Count + 1, 9000, token, 45);
+                    if (current == null) return false;
+                    // A renderer update can recreate the attachment controls. Their IDs are only
+                    // used to recognize a leftover screenshot, never to confirm that paste succeeded.
+                    if (onAttached != null)
+                    {
+                        var currentIds = AttachmentIds(current);
+                        if (previousIds.Count == existing.Count && currentIds.Count == current.Count)
+                        {
+                            var added = FindAddedAttachment(previousIds, currentIds);
+                            if (added != null) onAttached(added);
+                        }
+                    }
+                    return true;
                 }
             }
             finally { screenshot.Dispose(); }
@@ -238,22 +252,59 @@ namespace ChatClip
 
         internal static int CountAttachments(IntPtr window)
         {
-            if (GetForegroundWindow() != window) return 0;
+            return ReadAttachmentControls(window).Count;
+        }
+
+        internal static string FindAddedAttachment(HashSet<string> previous, HashSet<string> current)
+        {
+            if (current.Count != previous.Count + 1 || !previous.IsSubsetOf(current)) return null;
+            foreach (var id in current)
+                if (!previous.Contains(id)) return id;
+            return null;
+        }
+
+        internal static HashSet<string> ReadAttachmentIds(IntPtr window)
+        {
+            return AttachmentIds(ReadAttachmentControls(window));
+        }
+
+        private static HashSet<string> AttachmentIds(List<AutomationElement> controls)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var control in controls)
+            {
+                try
+                {
+                    var id = control.GetRuntimeId();
+                    if (id != null && id.Length > 0) ids.Add(string.Join(",", id));
+                }
+                catch (ElementNotAvailableException) { }
+                catch (InvalidOperationException) { }
+                catch (COMException) { }
+            }
+            return ids;
+        }
+
+        private static List<AutomationElement> ReadAttachmentControls(IntPtr window)
+        {
+            var controls = new List<AutomationElement>();
+            if (GetForegroundWindow() != window) return controls;
             var root = AutomationElement.FromHandle(window);
             var cache = new CacheRequest { AutomationElementMode = AutomationElementMode.None };
             cache.Add(AutomationElement.ClassNameProperty);
             cache.Add(AutomationElement.IsOffscreenProperty);
-            int count = 0;
+            cache.Add(AutomationElementIdentifiers.RuntimeIdProperty);
             using (cache.Activate())
             {
                 var buttons = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
                 foreach (AutomationElement button in buttons)
                 {
                     var current = button.Cached;
-                    if ((current.ClassName ?? "").Contains("composer-attachment-surface") && !current.IsOffscreen) count++;
+                    if ((current.ClassName ?? "").Contains("composer-attachment-surface") && !current.IsOffscreen)
+                        controls.Add(button);
                 }
             }
-            return count;
+            return controls;
         }
 
         private static async Task<T> WaitAsync<T>(Func<T> check, Func<T, bool> found, int milliseconds, CancellationToken token)

@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("截屏问 ChatGPT")]
 [assembly: System.Reflection.AssemblyProduct("截屏问 ChatGPT")]
 [assembly: System.Reflection.AssemblyDescription("ChatGPT 桌面端悬浮小窗及随问题发送的屏幕截图")]
-[assembly: System.Reflection.AssemblyVersion("1.3.21.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.23.0")]
 
 namespace ChatClip
 {
@@ -83,7 +83,7 @@ namespace ChatClip
         private SendClick sendClick;
         private bool probingSendArea;
         private DateTime nextSendAreaProbe;
-        private ChatDesktop.Draft attachedDraft;
+        private string attachedScreenshotId;
 #if CHATCLIP_VERIFY
         internal Func<Rectangle, Bitmap> VerificationFrame;
         internal Func<ChatDesktop.Draft, bool, CancellationToken, Task<bool>> VerificationSubmit;
@@ -345,7 +345,7 @@ namespace ChatClip
             RemoveSendShortcut();
             RemoveSendClick();
             if (chat != null) chat.Dispose();
-            attachedDraft = null;
+            attachedScreenshotId = null;
             tips.Dispose();
             menu.Dispose();
             lifetime.Dispose();
@@ -437,7 +437,7 @@ namespace ChatClip
             RemoveSendClick();
             chat = null;
             sidebarCollapsed = false;
-            attachedDraft = null;
+            attachedScreenshotId = null;
         }
 
         private bool CanStartScreenCapture()
@@ -626,9 +626,11 @@ namespace ChatClip
                     var draft = nativeClick.HasValue
                         ? await ChatDesktop.ReadClickedDraftAsync(chat.Handle, nativeClick.Value, operation.Token)
                         : await ChatDesktop.ReadActiveDraftAsync(chat.Handle, operation.Token, fromKeyboard);
-                    if (attachedDraft != null && attachedDraft.Editor == draft.Editor && draft.Attachments > attachedDraft.Attachments)
+                    var previousScreenshot = attachedScreenshotId;
+                    if (previousScreenshot != null && draft.Attachments > 0 &&
+                        await Task.Run(() => ChatDesktop.ReadAttachmentIds(draft.Window).Contains(previousScreenshot), operation.Token))
                         throw new InvalidOperationException("请移除上次的截图后重试，文字仍在输入框中。");
-                    attachedDraft = null;
+                    attachedScreenshotId = null;
 
                     if (!screenMode)
                     {
@@ -645,14 +647,14 @@ namespace ChatClip
                         if (!CanStartScreenCapture())
                             throw new InvalidOperationException("圆钮不可见，截图未发送。");
                         SetStatus("正在添加截图…");
-                        attachedDraft = draft;
-                        await ChatDesktop.AttachScreenshotAsync(draft, Handle, image, operation.Token);
+                        await ChatDesktop.AttachScreenshotAsync(draft, Handle, image, operation.Token,
+                            id => attachedScreenshotId = id);
                     }
                     SetStatus("等待截图上传…");
                     if (!CanStartScreenCapture())
                         throw new InvalidOperationException("圆钮不可见，截图未发送。");
                     bool confirmed = await SubmitAsync(draft, true, operation.Token);
-                    if (confirmed) attachedDraft = null;
+                    if (confirmed) attachedScreenshotId = null;
                     double seconds = (Stopwatch.GetTimestamp() - startedAt) / (double)Stopwatch.Frequency;
                     SetStatus(confirmed ? string.Format("已向 ChatGPT 提交文字和截图 · {0:0.0} 秒", seconds)
                         : "ChatGPT 尚未确认提交，请查看当前对话。", !confirmed);
